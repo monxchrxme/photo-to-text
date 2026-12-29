@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="472" viewBox="0 0 1120 472" role="img" aria-labelledby="title description">
+<title id="title">Точность распознавания на синтетических снимках</title>
+<desc id="description">По 120 примеров для каждой группы. В столбцах показана доля ответов без ошибок. Точная запись включает номер и разделители.</desc>
+<rect width="1120" height="472" rx="14" fill="#f3f6f9"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#152839">
+<text x="34" y="48" text-anchor="start" font-size="31" fill="#152839" font-weight="700">Сколько ответов совпало с оригиналом</text>
+<text x="34" y="82" text-anchor="start" font-size="20" fill="#41566b" font-weight="400">Имитация фото   /   120 записей   /   без выравнивания освещения</text>
+<text x="300" y="137" text-anchor="start" font-size="21" fill="#B34B31" font-weight="700">Пароль</text>
+<text x="34" y="185" text-anchor="start" font-size="21" fill="#152839" font-weight="700">PaddleOCR-VL 1.8</text>
+<rect x="300" y="170" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="300" y="170" width="92.93" height="15" rx="4" fill="#B34B31"/>
+<text x="540" y="185" text-anchor="end" font-size="20" fill="#152839" font-weight="700">56,7%</text>
+<text x="34" y="234" text-anchor="start" font-size="21" fill="#152839" font-weight="400">PP-OCRv6 medium</text>
+<rect x="300" y="219" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="300" y="219" width="80.63" height="15" rx="4" fill="#B34B31"/>
+<text x="540" y="234" text-anchor="end" font-size="20" fill="#152839" font-weight="400">49,2%</text>
+<text x="34" y="283" text-anchor="start" font-size="21" fill="#152839" font-weight="400">Apple Vision</text>
+<rect x="300" y="268" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="300" y="268" width="66.97" height="15" rx="4" fill="#B34B31"/>
+<text x="540" y="283" text-anchor="end" font-size="20" fill="#152839" font-weight="400">40,8%</text>
+<text x="34" y="332" text-anchor="start" font-size="21" fill="#152839" font-weight="400">PP-OCRv6 Cyrillic</text>
+<rect x="300" y="317" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="300" y="317" width="60.13" height="15" rx="4" fill="#B34B31"/>
+<text x="540" y="332" text-anchor="end" font-size="20" fill="#152839" font-weight="400">36,7%</text>
+<text x="34" y="381" text-anchor="start" font-size="21" fill="#152839" font-weight="400">PP-OCRv5 eslav</text>
+<rect x="300" y="366" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="300" y="366" width="57.40" height="15" rx="4" fill="#B34B31"/>
+<text x="540" y="381" text-anchor="end" font-size="20" fill="#152839" font-weight="400">35,0%</text>
+<text x="570" y="137" text-anchor="start" font-size="21" fill="#345FA5" font-weight="700">Логин</text>
+<rect x="570" y="170" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="570" y="170" width="159.90" height="15" rx="4" fill="#345FA5"/>
+<text x="810" y="185" text-anchor="end" font-size="20" fill="#152839" font-weight="700">97,5%</text>
+<rect x="570" y="219" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="570" y="219" width="109.33" height="15" rx="4" fill="#345FA5"/>
+<text x="810" y="234" text-anchor="end" font-size="20" fill="#152839" font-weight="400">66,7%</text>
+<rect x="570" y="268" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="570" y="268" width="131.20" height="15" rx="4" fill="#345FA5"/>
+<text x="810" y="283" text-anchor="end" font-size="20" fill="#152839" font-weight="400">80,0%</text>
+<rect x="570" y="317" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="570" y="317" width="148.97" height="15" rx="4" fill="#345FA5"/>
+<text x="810" y="332" text-anchor="end" font-size="20" fill="#152839" font-weight="400">90,8%</text>
+<rect x="570" y="366" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="570" y="366" width="138.03" height="15" rx="4" fill="#345FA5"/>
+<text x="810" y="381" text-anchor="end" font-size="20" fill="#152839" font-weight="400">84,2%</text>
+<text x="840" y="137" text-anchor="start" font-size="21" fill="#087660" font-weight="700">Вся строка</text>
+<rect x="840" y="170" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="840" y="170" width="64.23" height="15" rx="4" fill="#087660"/>
+<text x="1080" y="185" text-anchor="end" font-size="20" fill="#152839" font-weight="700">39,2%</text>
+<rect x="840" y="219" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="840" y="219" width="9.57" height="15" rx="4" fill="#087660"/>
+<text x="1080" y="234" text-anchor="end" font-size="20" fill="#152839" font-weight="400">5,8%</text>
+<rect x="840" y="268" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="840" y="268" width="28.70" height="15" rx="4" fill="#087660"/>
+<text x="1080" y="283" text-anchor="end" font-size="20" fill="#152839" font-weight="400">17,5%</text>
+<rect x="840" y="317" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="840" y="317" width="5.47" height="15" rx="4" fill="#087660"/>
+<text x="1080" y="332" text-anchor="end" font-size="20" fill="#152839" font-weight="400">3,3%</text>
+<rect x="840" y="366" width="164" height="15" rx="4" fill="#dae2e9"/>
+<rect x="840" y="366" width="4.10" height="15" rx="4" fill="#087660"/>
+<text x="1080" y="381" text-anchor="end" font-size="20" fill="#152839" font-weight="400">2,5%</text>
+<path d="M34 406H1086" stroke="#c3cfda"/>
+<text x="34" y="444" text-anchor="start" font-size="18" fill="#41566b" font-weight="400">Вся строка включает номер, подписи, разделители и пробелы. Одна ошибка исключает совпадение.</text>
+</g></svg>

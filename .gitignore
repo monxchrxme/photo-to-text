@@ -1,0 +1,21 @@
+# По умолчанию закрыты также новые файлы в корне и внутри src/ и tests/.
+/*
+!/.gitignore
+!/README.md
+!/pyproject.toml
+!/uv.lock
+!/.python-version
+!/src/
+/src/*
+!/src/photo_to_text/
+/src/photo_to_text/*
+!/src/photo_to_text/*.py
+!/src/photo_to_text/assets.json
+!/tests/
+/tests/*
+!/tests/test_*.py
+!/docs/
+/docs/*
+!/docs/benchmark.md
+!/docs/results.svg
+!/docs/synthetic.png
