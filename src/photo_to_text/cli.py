@@ -34,6 +34,7 @@ def slug(value: str) -> str:
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description="Сравнить локальные OCR-модели на тестовых данных")
     actions = root.add_subparsers(dest="action", required=True)
+    actions.add_parser("gui", help="Открыть окно локальной сверки и экспорта DOCX")
     fetch = actions.add_parser("fetch", help="Загрузить только перечисленные ресурсы")
     fetch.add_argument("assets", choices=[*MODELS, "chd"], nargs="+")
     demo = actions.add_parser("preview", help="Показать разметку синтетики в .local/preview.png")
@@ -174,6 +175,12 @@ def main():
     arg_parser = parser()
     args = arg_parser.parse_args()
     try:
+        if args.action == "gui":
+            try:
+                from .gui import launch
+            except ImportError:
+                arg_parser.error("Установите интерфейс командой uv sync --locked --extra gui")
+            return launch()
         if args.action == "fetch":
             for asset in args.assets:
                 prepare(asset)
