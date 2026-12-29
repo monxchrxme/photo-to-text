@@ -25,12 +25,28 @@ def _changed(before: Image.Image, after: Image.Image, box: Box, regions: set[Box
 
 
 class Page:
-    def __init__(self, original: Image.Image, *, exclude_all: bool = False):
+    def __init__(
+        self,
+        original: Image.Image,
+        *,
+        exclude_all: bool = False,
+        exclusions: Exclusions | None = None,
+        rows: list[Row] | None = None,
+        removed: tuple[Box, ...] = (),
+    ):
         self.original = original
-        self.exclusions = Exclusions(find_marks(original)).all(exclude_all)
+        # При открытии сессии даже пустой список рамок — осознанное состояние.
+        if exclusions is None:
+            exclusions = Exclusions(find_marks(original)).all(exclude_all)
+        self.exclusions = exclusions
         self.working = self.exclusions.render(original)
-        self.rows = [Row(box) for box in detect(self.working)]
-        self._removed: set[Box] = set()
+        self.rows = [Row(box) for box in detect(self.working)] if rows is None else rows
+        self._removed = set(removed)
+
+    @property
+    def removed(self) -> tuple[Box, ...]:
+        """Удалённые и перемещённые рамки, которые нельзя находить заново."""
+        return tuple(sorted(self._removed))
 
     def set_box(self, box: Box, row: Row | None = None) -> Row:
         if row is None:

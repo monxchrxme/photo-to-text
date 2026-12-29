@@ -3,7 +3,7 @@
 from PIL import Image
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QFrame,
@@ -11,7 +11,9 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +26,8 @@ ICONS = {
     "logo": "M3 9V5Q3 3 5 3H9 M15 3H19Q21 3 21 5V9 M21 15V19Q21 21 19 21H15 M9 21H5Q3 21 3 19V15 M7 9H17M7 13H17M7 17H12",
     "open": "M2 19V6Q2 4 4 4H9L12 7H20Q22 7 22 9V10M2 19L5 11H22L19 20H3Z",
     "save": "M6 3H15L20 8V21H4V3H6M14 3V9H20 M8 13H16M8 17H14",
+    "session": "M5 3H17L21 7V21H3V3H5M7 3V10H16V3M7 21V14H17V21M13 6V7",
+    "resume": "M3 11a9 9 0 1 1 2 7M3 5V11H9M12 7V12L16 14",
     "settings": "M3 7H7M11 7H21M3 17H13M17 17H21 M7 7a2 2 0 1 1 4 0a2 2 0 1 1 -4 0 M13 17a2 2 0 1 1 4 0a2 2 0 1 1 -4 0",
     "lock": "M5 10H19V21H5ZM8 10V7a4 4 0 0 1 8 0V10M12 14V17",
     "arrow": "M5 12H19M13 6L19 12L13 18",
@@ -58,8 +62,13 @@ QLabel#badge {background:#fef0d9;color:#895419;border-radius:8px; padding:5px 9p
 QLabel#mono {font-family:"Menlo","DejaVu Sans Mono",monospace;font-size:15px;}
 QLabel#section {font-size:13px;font-weight:600;color:#476073;}
 QLabel#small {font-size:12px;color:#577085;}
-QPushButton {background:#ffffff; color:#233b4b; padding:8px 13px; font-weight:550; border:1px solid #d5dfe6; border-radius:8px;}
-QPushButton:hover {background:#f0f6f7;border-color:#94adaf;}
+QPushButton, QToolButton {background:#ffffff; color:#233b4b; padding:8px 13px; font-weight:550; border:1px solid #d5dfe6; border-radius:8px;}
+QPushButton:hover, QToolButton:hover {background:#f0f6f7;border-color:#94adaf;}
+QToolButton {padding-right:28px;}
+QToolButton::menu-button {width:23px;border-left:1px solid #d5dfe6;}
+QMenu {background:white;border:1px solid #d5dfe6;padding:4px;}
+QMenu::item {padding:8px 14px;}
+QMenu::item:selected {background:#e4f2ef;color:#096c62;}
 QPushButton:pressed {background:#e3efee;}
 QPushButton:focus {border:1px solid #099387;}
 QPushButton#primary {background:#096c62;color:white;border:1px solid #096c62;padding:9px 16px;font-weight:600;}
@@ -132,6 +141,23 @@ def button(label="", pic="", slot=None, style="", tip=""):
     if tip:
         w.setToolTip(tip)
         w.setAccessibleName(tip)
+    return w
+
+
+def session_button(save, save_as, open_session) -> QToolButton:
+    w = QToolButton()
+    w.setText("Сохранить сессию")
+    w.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    w.setIcon(icon("session"))
+    w.setIconSize(QSize(18, 18))
+    w.setCursor(Qt.CursorShape.PointingHandCursor)
+    w.setToolTip("Сохранить снимок, рамки и правки в файл .ptts без пароля")
+    w.clicked.connect(save)
+    menu = QMenu(w)
+    menu.addAction("Сохранить сессию как…", save_as)
+    menu.addAction("Открыть сессию…", open_session)
+    w.setMenu(menu)
+    w.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
     return w
 
 
@@ -224,6 +250,28 @@ class Canvas(QGraphicsView):
         if self.scene().items():
             self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
             self.scaled.emit(round(self.transform().m11() * 100))
+
+    def view_state(self):
+        if self.fitted or not self.scene().items():
+            return None
+        # При появлении полос прокрутки Qt меняет центр viewport на следующем
+        # проходе разметки. Положение полос остаётся точным и после этого.
+        return (
+            self.transform().m11(),
+            self.horizontalScrollBar().value(),
+            self.verticalScrollBar().value(),
+        )
+
+    def restore_view(self, state):
+        if state is None:
+            self.fit()
+            return
+        scale, x, y = state
+        self.fitted = False
+        self.setTransform(QTransform.fromScale(scale, scale))
+        self.horizontalScrollBar().setValue(x)
+        self.verticalScrollBar().setValue(y)
+        self.scaled.emit(round(scale * 100))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

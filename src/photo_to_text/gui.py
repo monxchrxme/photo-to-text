@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PIL import Image
 from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut, QTextOption
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from .annotations import annotate
 from .data import sheets
-from .dialogs import ExportDialog, ModelsDialog
+from .dialogs import ExportDialog, ModelsDialog, ask_save_session, destination, wait_cursor
 from .document import Page
 from .mark_dialog import AllMarks, MarksDialog
 from .marks import Exclusions
@@ -36,9 +36,13 @@ from .review import (
     unavailable,
 )
 from .review_widgets import DocumentView, Panels
-from .widgets import STYLE, TEAL, Canvas, bar, box, button, icon, text
+from .session import SUFFIX, Session, SessionError, ViewState, load_session, save_session
+from .storage import file_version
+from .widgets import STYLE, TEAL, Canvas, bar, box, button, icon, session_button, text
 from .word import save_docx
 from .worker import Job, ReaderWorker
+
+SESSION_FILTER = f"Сессия Photo to Text (*{SUFFIX})"
 
 
 class Window(QMainWindow):
@@ -47,7 +51,6 @@ class Window(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Photo to Text")
         self.setStyleSheet(STYLE)
         self.setWindowIcon(icon("logo", TEAL, 40))
         self.setMinimumSize(940, 650)
@@ -55,8 +58,8 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.page: Page | None = None
         self.index = -1
-        self.dirty = False
         self.job = None
+        self.bind_session(None)
         self.closing = False
         self.draw_mode = None
         self.selected = [m for m in NAMES if not unavailable(m) and m != "trocr"][:3]
@@ -79,12 +82,16 @@ class Window(QMainWindow):
         logo.setStyleSheet("background:#096c62;padding:7px;border-radius:10px;")
         top.addWidget(logo)
         top.addWidget(text("Photo to Text", "brand"))
-        top.addWidget(text("Локальная обработка", "status"))
+        self.local_badge = text("Локальная обработка", "status")
+        top.addWidget(self.local_badge)
         top.addStretch()
         self.models = button("Модели", "settings", self.configure)
         self.save = button("Сохранить DOCX", "save", self.export, "primary")
-        self.open_btn = button("Открыть фото", "open", self.choose)
-        for w in (self.models, self.open_btn, self.save):
+        self.open_btn = button("Открыть", "open", self.choose, tip="Открыть фото или сессию")
+        self.save_session_btn = session_button(
+            self.save_session, lambda: self.save_session(save_as=True), self.choose_session
+        )
+        for w in (self.models, self.open_btn, self.save_session_btn, self.save):
             top.addWidget(w)
         layout.addWidget(header)
         self.stack = QStackedWidget()
@@ -96,12 +103,35 @@ class Window(QMainWindow):
         for key, fn in [
             (QKeySequence.StandardKey.Open, self.choose),
             (QKeySequence.StandardKey.Save, self.export),
+            ("Ctrl+Shift+S", self.save_session),
+            ("Ctrl+Shift+O", self.choose_session),
             ("Ctrl+Return", self.confirm),
             ("Alt+Down", lambda: self.step(1)),
             ("Alt+Up", lambda: self.step(-1)),
             ("Escape", self.escape),
         ]:
             QShortcut(QKeySequence(key), self, activated=fn)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.local_badge.setVisible(self.width() >= 1080)
+
+    def bind_session(self, path: Path | None):
+        self.session_path = path
+        self._session_version = file_version(path) if path else None
+        self.dirty = False
+
+    @property
+    def dirty(self):
+        return self._dirty
+
+    @dirty.setter
+    def dirty(self, changed: bool):
+        self._dirty = changed
+        name = f" — {self.session_path.name}" if self.session_path else ""
+        self.setWindowTitle(f"Photo to Text{name}" + (" *" if changed else ""))
+        if changed and not self.job:
+            self.status.setText("Изменения не сохранены")
 
     @property
     def image(self) -> Image.Image | None:
@@ -126,7 +156,7 @@ class Window(QMainWindow):
         inside.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
         inside.addWidget(text("Сверка текста по фото", "hero"), 0, Qt.AlignmentFlag.AlignHCenter)
         intro = text(
-            "Перетащите снимок сюда или выберите его на устройстве.\nСравните ответы моделей и поправьте текст перед экспортом.",
+            "Перетащите сюда фото или сохранённую сессию.\nСравните ответы моделей и поправьте текст перед экспортом.",
             "hint",
         )
         intro.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -149,6 +179,14 @@ class Window(QMainWindow):
             "Применить фильтр к следующему листу до поиска строк. Выбор можно изменить над фото."
         )
         inside.addWidget(self.exclude_at_start, 0, Qt.AlignmentFlag.AlignHCenter)
+        inside.addWidget(box(style="line")[0])
+        self.open_session_btn = button("Открыть сессию", "resume", self.choose_session)
+        inside.addWidget(self.open_session_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        inside.addWidget(
+            text("В файле .ptts хранятся фото, рамки и текст без пароля", "small"),
+            0,
+            Qt.AlignmentFlag.AlignHCenter,
+        )
         layout.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
         lock = text()
         lock.setPixmap(icon("lock", TEAL, 16).pixmap(16, 16))
@@ -382,15 +420,24 @@ class Window(QMainWindow):
     def set_start(self):
         self.stack.setCurrentIndex(0)
         self.save.hide()
+        self.save_session_btn.hide()
         self.open_btn.hide()
         self.models.setText(f"Модели  ·  {len(self.selected)}")
 
     def choose(self):
         name, _ = QFileDialog.getOpenFileName(
-            self, "Открыть фото", "", f"Фотографии ({EXTENSIONS})"
+            self,
+            "Открыть фото или сессию",
+            "",
+            f"Фото и сессии ({EXTENSIONS} *{SUFFIX});;{SESSION_FILTER};;Фотографии ({EXTENSIONS})",
         )
         if name:
             self.open(Path(name))
+
+    def choose_session(self):
+        name, _ = QFileDialog.getOpenFileName(self, "Открыть сессию", "", SESSION_FILTER)
+        if name:
+            self.open_session(Path(name))
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
@@ -404,6 +451,9 @@ class Window(QMainWindow):
             event.acceptProposedAction()
 
     def open(self, path):
+        if path.suffix.lower() == SUFFIX:
+            self.open_session(path)
+            return
         try:
             image = open_photo(path)
         except Exception:
@@ -421,39 +471,38 @@ class Window(QMainWindow):
             self.install(annotate(next(sheets(6, 42)), 42))
 
     def install(self, image: Image.Image):
+        self.show_page(Page(image, exclude_all=self.exclude_at_start.isChecked()))
+        self.run_missing()
+
+    def show_page(self, page: Page, index: int = 0, path: Path | None = None):
         self.cancel()
         if self.expand.isChecked():
             self.expand.click()
         self.release.emit()
-        self.page = Page(image, exclude_all=self.exclude_at_start.isChecked())
+        self.page = page
+        self.bind_session(path)
+        self.models.setText(f"Модели  ·  {len(self.selected)}")
         self.exclude_at_start.setChecked(False)
         self.all_marks.sync(self.page.exclusions)
-        self.show_input.setChecked(False)
         self.index = -1
-        self.dirty = False
+        self.show_input.setChecked(False)
         self.stack.setCurrentIndex(1)
         self.open_btn.show()
+        self.save_session_btn.show()
         self.save.show()
-        self.dimensions.setText(f"{image.width} × {image.height}")
-        self.canvas.photo(image)
-        self.end_draw()
-        self.select(0)
-        self.run_missing()
+        self.dimensions.setText(f"{page.original.width} × {page.original.height}")
+        self.canvas.photo(page.original)
+        self.select(index)
         if not self.rows:
             self.start_draw("add")
 
     def discard(self):
-        return (
-            not self.dirty
-            or QMessageBox.question(
-                self,
-                "Несохранённые изменения",
-                "Закрыть текущий лист без сохранения правок?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            == QMessageBox.StandardButton.Yes
-        )
+        if not self.dirty:
+            return True
+        choice = ask_save_session(self)
+        if choice == QMessageBox.StandardButton.Save:
+            return self.save_session()
+        return choice == QMessageBox.StandardButton.Discard
 
     def rotate(self):
         if self.image is not None and self.discard():
@@ -465,8 +514,8 @@ class Window(QMainWindow):
         self.cancel()
         self.release.emit()
         self.page = None
+        self.bind_session(None)
         self.index = -1
-        self.dirty = False
         self.canvas.photo(None)
         self.select(-1)
         self.set_start()
@@ -494,8 +543,8 @@ class Window(QMainWindow):
             self.cancel()
         self.page.apply(state)
         self.all_marks.sync(state)
+        self.dirty = True
         if changed:
-            self.dirty = True
             self.select(self.page.nearest(current))
             self.run_missing()
             if not self.rows:
@@ -513,6 +562,8 @@ class Window(QMainWindow):
     def configure(self):
         dlg = ModelsDialog(self, self.selected)
         if dlg.exec():
+            if self.page and self.selected != dlg.selected():
+                self.dirty = True
             if set(self.selected) - set(dlg.selected()):
                 self.release.emit()
             self.selected = dlg.selected()
@@ -624,8 +675,6 @@ class Window(QMainWindow):
             self.current.edit(self.editor.toPlainText())
             self.document.refresh(self.current)
             self.dirty = True
-            if not self.job:
-                self.status.setText("Изменения не сохранены")
             self.inspect()
             # Не прокручиваем увеличенный оригинал к рамке при каждом нажатии.
             if was_checked:
@@ -765,6 +814,8 @@ class Window(QMainWindow):
             return
         before = row.text
         row.receive(name, answer, self.selected)
+        if self.session_path:
+            self.dirty = True
         if row.text != before:
             self.document.refresh(row)
         if row is self.current:
@@ -784,6 +835,103 @@ class Window(QMainWindow):
         )
         self.update_choices()
 
+    def view_state(self) -> ViewState:
+        cursor = self.editor.textCursor()
+        folded = self.toggle_document.isChecked()
+        expanded = self.expand.isChecked()
+        return ViewState(
+            selection=(cursor.anchor(), cursor.position()),
+            columns=tuple(self.columns.sizes()),
+            left=tuple(self._left_sizes if folded else self.left_panes.sizes()),
+            right=tuple(self._right_sizes if expanded else self.right_panes.sizes()),
+            folded=folded,
+            expanded=expanded,
+            show_input=self.show_input.isChecked(),
+            photo=self.canvas.view_state(),
+            detail=self.detail.view_state(),
+        )
+
+    def restore_view(self, view: ViewState):
+        if self.toggle_document.isChecked():
+            self.toggle_document.click()
+        self.columns.setSizes(view.columns)
+        self.left_panes.setSizes(view.left)
+        self.right_panes.setSizes(view.right)
+        self.show_input.setChecked(view.show_input)
+        if view.folded:
+            self.toggle_document.click()
+        if view.expanded:
+            self.expand.click()
+        self.canvas.restore_view(view.photo)
+        self.detail.restore_view(view.detail)
+        cursor = self.editor.textCursor()
+        end = self.editor.document().characterCount() - 1
+        anchor, position = view.selection
+        cursor.setPosition(min(anchor, end))
+        cursor.setPosition(min(position, end), QTextCursor.MoveMode.KeepAnchor)
+        self.editor.setTextCursor(cursor)
+        self.editor.setFocus()
+
+    def save_session(self, *, save_as=False) -> bool:
+        if self.page is None:
+            return False
+        target = self.session_path
+        if target is None or save_as:
+            suggested = (
+                target.with_name(f"{target.stem} — копия{SUFFIX}") if target else f"Сверка{SUFFIX}"
+            )
+            target = destination(
+                self, "Сохранить сессию без пароля в личной папке", str(suggested), SESSION_FILTER
+            )
+            if not target:
+                return False
+        elif file_version(target) != self._session_version:
+            answer = QMessageBox.question(
+                self,
+                "Файл сессии изменился",
+                "Файл на диске изменён или перемещён. Записать текущую сессию по прежнему пути? "
+                "Чтобы оставить обе версии, выберите «Нет», затем «Сохранить сессию как…».",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        session = Session(self.page, self.index, tuple(self.selected), self.view_state())
+        try:
+            with wait_cursor():
+                save_session(target, session)
+        except Exception as exc:
+            message = (
+                str(exc)
+                if isinstance(exc, SessionError)
+                else ("Проверьте доступ к папке и свободное место. Правки остались в окне.")
+            )
+            QMessageBox.warning(self, "Сессия не сохранена", message)
+            return False
+        self.bind_session(target)
+        self.status.setText("Сессия сохранена локально без пароля")
+        return True
+
+    def open_session(self, path: Path):
+        if not self.discard():
+            return
+        try:
+            with wait_cursor():
+                session = load_session(path)
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, SessionError) else "Проверьте файл сессии."
+            QMessageBox.warning(self, "Сессия не открыта", message)
+            return
+        self.selected = list(session.models)
+        self.show_page(session.page, session.index, path)
+        self.restore_view(session.view)
+        # Возвращаем ровно сохранённые результаты. Новые задачи запускает пользователь.
+        missing = any(m not in r.answers for r in self.rows for m in self.selected)
+        self.retry.setVisible(missing)
+        self.status.setText(
+            "Сессия открыта. Есть незавершённые ответы." if missing else "Сессия открыта"
+        )
+
     def export(self):
         if not self.image or not self.save.isEnabled():
             return
@@ -791,26 +939,9 @@ class Window(QMainWindow):
         try:
             if not dlg.exec():
                 return
-            filename, _ = QFileDialog.getSaveFileName(
-                self, "Сохранить документ", "Результат.docx", "Word (*.docx)"
-            )
-            if not filename:
+            dest = destination(self, "Сохранить документ", "Результат.docx", "Word (*.docx)")
+            if not dest:
                 return
-            dest = Path(filename)
-            if dest.suffix.lower() != ".docx":
-                dest = Path(filename + ".docx")
-                if (
-                    dest.exists()
-                    and QMessageBox.question(
-                        self,
-                        "Файл существует",
-                        "Заменить существующий DOCX?",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No,
-                    )
-                    != QMessageBox.StandardButton.Yes
-                ):
-                    return
             try:
                 save_docx(dest, dlg.lines, dlg.key())
             except Exception:
@@ -820,10 +951,8 @@ class Window(QMainWindow):
                     "Проверьте доступ к папке и текст. Попробуйте сохранить ещё раз. Правки остались в окне.",
                 )
                 return
-            self.dirty = False
-            self.status.setText(
-                "DOCX сохранён с паролем" if dlg.key() else "DOCX сохранён без пароля"
-            )
+            status = "DOCX сохранён с паролем" if dlg.key() else "DOCX сохранён без пароля"
+            self.status.setText(status + (" · Сессия не сохранена" if self.dirty else ""))
         finally:
             dlg.password.clear()
             dlg.repeat.clear()

@@ -2,7 +2,7 @@
 /*
 !/.gitignore
 !/README.md
-!/Photo to Text.command
+!/Photo-to-Text.command
 !/pyproject.toml
 !/uv.lock
 !/.python-version
@@ -22,3 +22,6 @@
 !/docs/synthetic.png
 !/docs/review.png
 !/docs/marks.png
+
+# Файлы сверки содержат исходный снимок и текст.
+*.ptts

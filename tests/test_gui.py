@@ -17,6 +17,7 @@ from photo_to_text.gui import Window
 from photo_to_text.mark_dialog import MarksDialog
 from photo_to_text.marks import Mark
 from photo_to_text.review import NAMES, Row
+from photo_to_text.session import load_session
 
 
 @pytest.fixture
@@ -93,7 +94,9 @@ def test_open_compare_edit_navigate_export(window, tmp_path, monkeypatch):
         == document_lines(w)
         == expected
     )
-    assert not w.dirty
+    # DOCX не хранит прогресс сверки. Закрытие всё ещё предлагает сохранить его.
+    assert w.dirty
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Discard)
     w.clear()
     assert not w.rows and not w.editor.toPlainText() and w.image is None
 
@@ -119,6 +122,7 @@ def test_manual_selection_resize_remove(window, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
     w.remove.click()
     assert not w.rows
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Discard)
     w.rotate()
     assert w.image.size == (400, 800)
 
@@ -135,7 +139,7 @@ def test_late_answer_discard_and_cancel(window, monkeypatch):
     w.editor.setPlainText("Проверено вручную")
     wait_for_ocr(w)
     assert w.current.text == "Проверено вручную"
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Cancel)
     w.clear()
     assert w.current.text == "Проверено вручную"
 
@@ -490,3 +494,198 @@ def test_document_keeps_current_paragraph_visible_without_stealing_manual_scroll
     w.rows[0].edit("Новое значение")
     doc.refresh(w.rows[0])
     assert not in_view() and doc.verticalScrollBar().value() == 0
+
+
+def test_reopen_after_restart_with_editor_selection_and_view(window, tmp_path, monkeypatch):
+    w = window
+    w.exclude_at_start.click()
+    w.example()
+    wait_for_ocr(w)
+    w.editor.setPlainText("1. Подтверждённая строка")
+    w.confirm()
+    w.select(3)
+    w.editor.setPlainText("4. Ручная правка 🙂 mixed\n  Две строки")
+    w.show_input.click()
+    move_handle(w.columns, 1, -35, 0)
+    move_handle(w.left_panes, 1, 0, 25)
+    move_handle(w.right_panes, 2, 0, -30)
+    w.canvas.zoom(2.5)
+    w.detail.zoom(1.5)
+    w.canvas.centerOn(404, 242)
+    cursor = w.editor.textCursor()
+    cursor.setPosition(25)
+    cursor.setPosition(3, cursor.MoveMode.KeepAnchor)
+    w.editor.setTextCursor(cursor)
+    w.toggle_document.click()
+    w.expand.click()
+    QApplication.processEvents()
+    previous = w.view_state()
+    lines = document_lines(w)
+    file = tmp_path / "Пример.ptts"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(file.with_suffix("")), ""))
+    w.save_session_btn.click()
+    assert file.exists() and not w.dirty and w.session_path == file
+    w.clear()
+    assert w.session_path is None and not w.save_session_btn.isVisible()
+    assert file.name not in w.windowTitle()
+    loads = []
+    monkeypatch.setattr("photo_to_text.worker.load_reader", lambda name: loads.append(name))
+    monkeypatch.setattr("photo_to_text.gui.unavailable", lambda name: "Нет весов")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(file), ""))
+    restored = Window()
+    restored.show()
+    try:
+        assert restored.open_session_btn.isVisible()
+        restored.open_session_btn.click()
+        QTest.qWait(20)
+        assert restored.session_path == file
+        assert restored.selected == ["v5", "v6"] and not loads and not restored.job
+        assert not restored.retry.isVisible() and not restored.dirty
+        assert restored.index == 3 and restored.document.currentIndex().row() == 3
+        assert restored.current.manual and restored.rows[0].checked
+        assert restored.editor.toPlainText() == lines[3] and document_lines(restored) == lines
+        assert restored.meter.value() == 1 and restored.all_marks.isChecked()
+        assert restored.detail_title.text() == "Фрагмент для OCR"
+        assert restored.expand.isChecked() and restored.toggle_document.isChecked()
+        view = restored.view_state()
+        assert view.selection == previous.selection and view.show_input
+        assert view.columns == previous.columns and view.left == previous.left
+        assert view.right == previous.right
+        assert view.photo == previous.photo
+        assert view.detail == previous.detail
+        restored.expand.click()
+        restored.toggle_document.click()
+        QApplication.processEvents()
+        assert restored.left_panes.sizes() == list(previous.left)
+        assert restored.right_panes.sizes() == list(previous.right)
+        restored.editor.insertPlainText("Изменено")
+        assert restored.dirty and restored.save_session()
+        assert load_session(file).page.rows[3].text == restored.current.text
+    finally:
+        restored.dirty = False
+        restored.close()
+        assert restored.thread.wait(4000)
+
+
+def test_partial_session_resumes_only_missing_answers_on_request(window, tmp_path, monkeypatch):
+    w = window
+    w.example()
+    stale = w.job
+    w.receive(stale, w.current, "v5", "Сохранённый ответ")
+    w.receive(stale, w.current, "v6", "")
+    w.editor.setPlainText("Правка до конца OCR")
+    out = tmp_path / "partial.ptts"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(out), ""))
+    assert w.save_session()
+    w.open(out)
+    assert stale.stopped.is_set() and not w.job
+    assert w.retry.isVisible() and not w.stop_btn.isVisible()
+    assert w.current.answers == {"v5": "Сохранённый ответ", "v6": ""}
+    w.receive(stale, w.current, "v5", "Опоздавший ответ")
+    assert w.current.answers["v5"] == "Сохранённый ответ"
+    w.retry.click()
+    assert len(w.job.tasks) == 10
+    assert all(row is not w.current for _, row, _ in w.job.tasks)
+    wait_for_ocr(w)
+    assert w.dirty and w.current.text == "Правка до конца OCR"
+    assert w.rows[-1].answers and not load_session(out).page.rows[-1].answers
+
+
+def test_save_as_and_docx_do_not_overwrite_old_session(window, tmp_path, monkeypatch):
+    w = window
+    w.selected = []
+    w.example()
+    w.editor.setPlainText("первое")
+    original = tmp_path / "test.ptts"
+    copied = tmp_path / "copy.ptts"
+    docx = tmp_path / "result.docx"
+    names = iter((original, copied, docx))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(next(names)), ""))
+    QTest.keyClick(
+        w, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+    )
+    assert w.session_path == original
+    w.editor.setPlainText("второе")
+    w.save_session_btn.menu().actions()[0].trigger()
+    assert w.session_path == copied
+    assert load_session(original).page.rows[0].text == "первое"
+    assert load_session(copied).page.rows[0].text == "второе"
+    w.editor.setPlainText("третье")
+
+    def preview(dlg):
+        dlg.protect.setChecked(False)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ExportDialog, "exec", preview)
+    w.export()
+    assert w.dirty and w.session_path == copied
+    assert Document(docx).paragraphs[0].text == "третье"
+    assert load_session(copied).page.rows[0].text == "второе"
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Save)
+    w.clear()
+    assert not w.page and load_session(copied).page.rows[0].text == "третье"
+
+
+def test_session_cancel_error_and_damaged_file_keep_changes(window, tmp_path, monkeypatch):
+    w = window
+    w.selected = []
+    w.example()
+    w.editor.setPlainText("Сохранить правки")
+    original = w.page
+    messages = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: messages.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Save)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: ("", ""))
+    w.close()
+    assert w.isVisible() and w.dirty and w.page is original and not w.closing
+    bad = tmp_path / "missing" / "session.ptts"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(bad), ""))
+    w.clear()
+    assert messages and w.dirty and w.page is original and not w.session_path
+    broken = tmp_path / "broken.ptts"
+    broken.write_bytes(b"bad")
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Discard)
+    w.open(broken)
+    assert len(messages) == 2 and w.page is original and w.current.text == "Сохранить правки"
+    assert w.dirty and w.editor.toPlainText() == w.current.text
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *a: (str(broken.with_suffix("")), "")
+    )
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
+    assert not w.save_session() and w.dirty and broken.read_bytes() == b"bad"
+
+
+def test_session_with_no_rows_and_disabled_exclusion(window, tmp_path, monkeypatch):
+    w = window
+    w.selected = []
+    w.install(Image.new("RGB", (800, 400), "white"))
+    disabled = Mark((50, 25, 120, 86), "area")
+    w.apply_exclusions(w.page.exclusions.add(disabled).all(False))
+    assert w.dirty and not w.rows and not w.save.isEnabled()
+    path = tmp_path / "empty.ptts"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(path), ""))
+    assert w.save_session()
+    w.clear()
+    w.exclude_at_start.click()
+    w.open(path)
+    assert w.index == -1 and not w.rows and not w.selected and w.canvas.drawing
+    assert w.page.exclusions.items[0].box == disabled.box
+    assert not w.page.exclusions.selected and not w.dirty
+
+
+def test_external_session_change_requires_confirmation(window, tmp_path, monkeypatch):
+    w = window
+    w.selected = []
+    w.example()
+    path = tmp_path / "external.ptts"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(path), ""))
+    assert w.save_session()
+    w.editor.setPlainText("Правка в приложении")
+    path.write_bytes(b"Changed elsewhere")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
+    assert not w.save_session() and w.dirty
+    assert path.read_bytes() == b"Changed elsewhere"
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    assert w.save_session() and not w.dirty
+    assert load_session(path).page.rows[0].text == "Правка в приложении"
+    assert QApplication.overrideCursor() is None

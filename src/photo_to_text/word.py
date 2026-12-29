@@ -1,13 +1,13 @@
 """Экспорт только окончательного текста. До записи DOCX собирается в памяти."""
 
-import os
 from io import BytesIO
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from docx import Document
 from docx.shared import Inches, Pt
 from msoffcrypto.format.ooxml import OOXMLFile
+
+from .storage import atomic_writer
 
 
 def document_bytes(lines: list[str], password: str | None = None) -> bytes:
@@ -54,11 +54,5 @@ def save_docx(path: Path, lines: list[str], password: str | None = None) -> None
     if path.suffix.lower() != ".docx":
         raise ValueError("Нужно расширение .docx")
     payload = document_bytes(lines, password)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        tmp = Path(stream.name)
-        try:
-            stream.write(payload)
-            stream.close()
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+    with atomic_writer(path) as stream:
+        stream.write(payload)

@@ -40,7 +40,7 @@ def parser() -> argparse.ArgumentParser:
     actions.add_parser(
         "gui",
         help="Открыть окно локальной сверки и экспорта DOCX",
-        description="Откройте фото или пробный лист в окне приложения. "
+        description="Откройте фото, пробный лист или сохранённую сессию .ptts в окне приложения. "
         "Для установки интерфейса добавьте --extra gui к команде uv sync.",
     )
     fetch = actions.add_parser("fetch", help="Загрузить только перечисленные ресурсы")

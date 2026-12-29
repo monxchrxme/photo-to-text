@@ -48,7 +48,7 @@ def test_export_failure_preserves_existing_file(tmp_path, monkeypatch):
     def fail(*args):
         raise OSError("read only")
 
-    monkeypatch.setattr("photo_to_text.word.os.replace", fail)
+    monkeypatch.setattr("photo_to_text.storage.os.replace", fail)
     with pytest.raises(OSError):
         save_docx(out, LINES)
     assert out.read_bytes() == b"existing"

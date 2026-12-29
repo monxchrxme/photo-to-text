@@ -1,10 +1,75 @@
 """Явные настройки локальной сессии и предварительный просмотр экспорта."""
 
+from contextlib import contextmanager
+from pathlib import Path
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QLineEdit, QPlainTextEdit, QVBoxLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QVBoxLayout,
+)
 
 from .review import NAMES, Row, unavailable
 from .widgets import STYLE, bar, box, button, text
+
+
+@contextmanager
+def wait_cursor():
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
+
+
+def destination(parent, title: str, suggested: str, file_filter: str) -> Path | None:
+    filename, _ = QFileDialog.getSaveFileName(parent, title, suggested, file_filter)
+    if not filename:
+        return None
+    path = Path(filename)
+    suffix = Path(suggested).suffix
+    if path.suffix.lower() == suffix.lower():
+        return path  # При совпадении имён системный диалог уже проверил замену.
+    path = Path(filename + suffix)
+    if (
+        path.exists()
+        and QMessageBox.question(
+            parent,
+            "Файл существует",
+            f"Заменить существующий файл {suffix}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        != QMessageBox.StandardButton.Yes
+    ):
+        return None
+    return path
+
+
+def ask_save_session(parent) -> QMessageBox.StandardButton:
+    dialog = QMessageBox(parent)
+    dialog.setWindowTitle("Несохранённые изменения")
+    dialog.setText("Сохранить сессию сверки перед закрытием листа?")
+    dialog.setInformativeText(
+        "Файл .ptts содержит фото, рамки, исключения и текст без пароля. "
+        "Выберите личную папку вне облачной синхронизации."
+    )
+    buttons = QMessageBox.StandardButton
+    dialog.setStandardButtons(buttons.Save | buttons.Discard | buttons.Cancel)
+    dialog.button(buttons.Save).setText("Сохранить сессию")
+    dialog.button(buttons.Discard).setText("Не сохранять")
+    dialog.button(buttons.Cancel).setText("Отмена")
+    dialog.setDefaultButton(buttons.Cancel)
+    try:
+        return buttons(dialog.exec())
+    finally:
+        dialog.deleteLater()
 
 
 class ModelsDialog(QDialog):

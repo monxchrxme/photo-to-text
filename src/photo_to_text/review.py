@@ -25,6 +25,7 @@ NAMES = {
 }
 FORMATS = ("JPEG", "PNG", "WEBP", "HEIF", "TIFF", "BMP")
 EXTENSIONS = "*.jpg *.jpeg *.png *.heic *.heif *.webp *.tif *.tiff *.bmp"
+MAX_PIXELS = 55_000_000
 
 
 def unavailable(name: str) -> str:
@@ -43,6 +44,11 @@ def unavailable(name: str) -> str:
     return ""
 
 
+def check_photo_size(size: tuple[int, int]) -> None:
+    if size[0] * size[1] > MAX_PIXELS or min(size) < 8:
+        raise ValueError("Неподходящий размер")
+
+
 def open_photo(path: Path) -> Image.Image:
     from pillow_heif import register_heif_opener
 
@@ -50,8 +56,7 @@ def open_photo(path: Path) -> Image.Image:
     if not path.is_file():
         raise ValueError("Выберите локальный файл")
     with Image.open(path, formats=FORMATS) as image:
-        if image.width * image.height > 55_000_000 or min(image.size) < 8:
-            raise ValueError("Неподходящий размер")
+        check_photo_size(image.size)
         image = ImageOps.exif_transpose(image)
         if "A" in image.getbands() or "transparency" in image.info:
             rgba = image.convert("RGBA")

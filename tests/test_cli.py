@@ -111,6 +111,10 @@ def test_git_excludes_local_data_and_unexpected_files(tmp_path):
         "docs/marks-personal.png",
         ".cache/audit/preview.png",
         "private.docx",
+        "Сверка.ptts",
+        "docs/project.ptts",
+        "src/photo_to_text/project.ptts",
+        "Photo to Text.command",
         "result.json",
         "private/README.md",
     ]
@@ -118,6 +122,7 @@ def test_git_excludes_local_data_and_unexpected_files(tmp_path):
         "src/photo_to_text/data.py",
         "tests/test_data.py",
         "README.md",
+        "Photo-to-Text.command",
         "uv.lock",
         "src/photo_to_text/assets.json",
         "docs/benchmark.md",
@@ -127,14 +132,14 @@ def test_git_excludes_local_data_and_unexpected_files(tmp_path):
         "docs/review.png",
     ]
     result = subprocess.run(
-        ["git", "check-ignore", "--stdin"],
+        ["git", "check-ignore", "-z", "--stdin"],
         cwd=tmp_path,
-        input="\n".join(blocked + allowed) + "\n",
+        input="\0".join(blocked + allowed) + "\0",
         capture_output=True,
         check=True,
         text=True,
     )
-    assert result.stdout.splitlines() == blocked
+    assert result.stdout.split("\0") == [*blocked, ""]
 
 
 @pytest.mark.skipif(os.getenv("OCR_INTEGRATION") != "1", reason="Требуются скачанные модели и CHD")
