@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QScrollArea,
     QSizePolicy,
-    QSplitter,
     QStackedWidget,
 )
 
@@ -36,6 +35,7 @@ from .review import (
     open_photo,
     unavailable,
 )
+from .review_widgets import DocumentView, Panels
 from .widgets import STYLE, TEAL, Canvas, bar, box, button, icon, text
 from .word import save_docx
 from .worker import Job, ReaderWorker
@@ -58,6 +58,7 @@ class Window(QMainWindow):
         self.dirty = False
         self.job = None
         self.closing = False
+        self.draw_mode = None
         self.selected = [m for m in NAMES if not unavailable(m) and m != "trocr"][:3]
         self.thread = QThread(self)
         self.worker = ReaderWorker()
@@ -98,7 +99,7 @@ class Window(QMainWindow):
             ("Ctrl+Return", self.confirm),
             ("Alt+Down", lambda: self.step(1)),
             ("Alt+Up", lambda: self.step(-1)),
-            ("Escape", self.end_draw),
+            ("Escape", self.escape),
         ]:
             QShortcut(QKeySequence(key), self, activated=fn)
 
@@ -159,13 +160,10 @@ class Window(QMainWindow):
 
     def workspace(self):
         page, layout = box(pad=(18, 16, 18, 10), gap=8)
-        split = QSplitter()
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(14)
-        split.addWidget(self.original())
-        split.addWidget(self.comparison())
-        split.setSizes([650, 540])
-        layout.addWidget(split, 1)
+        self.columns = Panels(
+            Qt.Orientation.Horizontal, [self.original(), self.comparison()], [650, 540]
+        )
+        layout.addWidget(self.columns, 1)
         self.status = text("", "hint")
         self.stop_btn = button("Остановить", "stop", self.cancel, "link")
         self.retry = button("Распознать ещё раз", slot=self.run_missing, style="link")
@@ -208,16 +206,21 @@ class Window(QMainWindow):
         layout.addWidget(
             bar(text("Пометки", "section"), None, self.all_marks, self.choose_marks, gap=4)
         )
-        layout.addWidget(self.canvas, 1)
+        photo, content = box(gap=6)
+        content.addWidget(self.canvas, 1)
         self.add = button(
-            "Добавить", "plus", lambda: self.start_draw("add"), "tool", "Выделить ещё одну строку"
+            "Добавить",
+            "plus",
+            lambda: self.start_draw("add"),
+            "tool",
+            "Создать новый абзац по рамке",
         )
         self.adjust = button(
             "Рамка",
             "crop",
             lambda: self.start_draw("move"),
             "tool",
-            "Заново обвести текущую строку",
+            "Изменить границы текущего абзаца",
         )
         self.add.setCheckable(True)
         self.adjust.setCheckable(True)
@@ -225,11 +228,38 @@ class Window(QMainWindow):
             pic="trash", slot=self.remove_row, style="tool", tip="Удалить строку из результата"
         )
         self.dimensions = text("", "small")
-        layout.addWidget(bar(self.add, self.adjust, self.remove, None, self.dimensions, gap=5))
+        content.addWidget(bar(self.add, self.adjust, self.remove, None, self.dimensions, gap=5))
         self.help = text("", "hint", True)
         self.help.setMinimumHeight(34)
-        layout.addWidget(self.help)
+        content.addWidget(self.help)
+        self.document_panel, document = box(gap=3)
+        self.document = DocumentView()
+        self.document.picked.connect(self.select)
+        self.document.activated.connect(lambda _: self.editor.setFocus())
+        self.toggle_document = button("Скрыть", slot=self.fold_document, style="link")
+        self.toggle_document.setCheckable(True)
+        self.document_title = text("Текст документа", "section")
+        self.document_title.setToolTip("Номера слева и отметки проверки в DOCX не попадут")
+        document.addWidget(bar(self.document_title, None, self.toggle_document))
+        document.addWidget(self.document, 1)
+        self.left_panes = Panels(Qt.Orientation.Vertical, [photo, self.document_panel], [352, 216])
+        layout.addWidget(self.left_panes, 1)
         return panel
+
+    def fold_document(self, hidden):
+        if hidden:
+            self._left_sizes = self.left_panes.sizes()
+            self._document_height = self.document_panel.maximumHeight()
+        self.toggle_document.setText("Показать" if hidden else "Скрыть")
+        self.document.setVisible(not hidden)
+        self.document_panel.setMaximumHeight(
+            self.toggle_document.sizeHint().height() if hidden else self._document_height
+        )
+        self.left_panes.handle(1).setEnabled(not hidden)
+        self.left_panes.setHandleWidth(1 if hidden else 14)
+        if not hidden:
+            self.left_panes.setSizes(self._left_sizes)
+            self.document.reveal()
 
     def comparison(self):
         panel, layout = box(style="card", pad=(18, 12, 18, 15), gap=8)
@@ -242,13 +272,13 @@ class Window(QMainWindow):
         self.meter = QProgressBar()
         self.meter.setTextVisible(False)
         layout.addWidget(self.meter)
+        fragment, detail_layout = box(gap=5)
         self.detail = Canvas(detail=True)
-        self.detail.setFixedHeight(86)
         self.detail_title = text("Фрагмент оригинала", "section")
         self.show_input = QCheckBox("Вход OCR")
         self.show_input.setToolTip("Сравнить оригинал с фрагментом после исключения пометок")
         self.show_input.toggled.connect(lambda _: self.show_detail(keep_view=True))
-        layout.addWidget(
+        detail_layout.addWidget(
             bar(
                 self.detail_title,
                 None,
@@ -269,20 +299,21 @@ class Window(QMainWindow):
                 gap=2,
             )
         )
-        layout.addWidget(self.detail)
+        detail_layout.addWidget(self.detail, 1)
+        answers, answers_layout = box(gap=5)
         self.diff = text("", "small")
         self.diff.setToolTip(
             "Отличия от итогового текста выделены цветом. ∅ — пропуск, · — отличающийся пробел."
         )
-        layout.addWidget(bar(text("Ответы моделей", "section"), None, self.diff))
+        answers_layout.addWidget(bar(text("Ответы моделей", "section"), None, self.diff))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumHeight(100)
+        scroll.setMinimumHeight(78)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        inner, choices = box(gap=7)
+        inner, choices = box(gap=5)
         self.variants = {}
         for name, title in NAMES.items():
-            card, content = box(style="choice", pad=(12, 5, 12, 10), gap=1)
+            card, content = box(style="choice", pad=(12, 4, 12, 7), gap=1)
             use = button("Взять", slot=lambda _, m=name: self.take(m), style="link")
             label = text("", "mono", True)
             label.setTextFormat(Qt.TextFormat.RichText)
@@ -294,21 +325,30 @@ class Window(QMainWindow):
             self.variants[name] = (card, label, use)
         choices.addStretch()
         scroll.setWidget(inner)
-        layout.addWidget(scroll, 1)
+        answers_layout.addWidget(scroll, 1)
+        edit, edit_layout = box(gap=5)
         self.state = text("", "small")
-        layout.addWidget(bar(text("Итоговый текст", "section"), None, self.state))
+        self.expand = button("Развернуть", "expand", self.expand_editor, "link")
+        self.expand.setCheckable(True)
+        self.expand.setToolTip("Развернуть поле ввода на всю правую панель")
+        edit_layout.addWidget(bar(text("Итоговый текст", "section"), self.state, None, self.expand))
         self.editor = QPlainTextEdit()
+        self.editor.setAccessibleName("Итоговый текст текущего абзаца")
         self.editor.setPlaceholderText("Выберите ответ модели или введите текст вручную")
-        self.editor.setFixedHeight(86)
+        self.editor.setMinimumHeight(60)
         self.editor.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.editor.setInputMethodHints(
             Qt.InputMethodHint.ImhNoPredictiveText | Qt.InputMethodHint.ImhSensitiveData
         )
         self.editor.textChanged.connect(self.edited)
         self.editor.cursorPositionChanged.connect(self.inspect)
-        layout.addWidget(self.editor)
+        edit_layout.addWidget(self.editor, 1)
         self.hint = text("", "small")
-        layout.addWidget(self.hint)
+        edit_layout.addWidget(self.hint)
+        self.right_panes = Panels(
+            Qt.Orientation.Vertical, [fragment, answers, edit], [118, 270, 143]
+        )
+        layout.addWidget(self.right_panes, 1)
         self.accept = button(
             "Подтвердить и далее",
             "check",
@@ -318,6 +358,26 @@ class Window(QMainWindow):
         )
         layout.addWidget(self.accept)
         return panel
+
+    def expand_editor(self, expanded):
+        if expanded:
+            self._right_sizes = self.right_panes.sizes()
+        self.expand.setText("Свернуть" if expanded else "Развернуть")
+        self.expand.setToolTip(
+            "Вернуться к сверке (Esc)" if expanded else "Развернуть поле ввода на всю правую панель"
+        )
+        self.expand.setIcon(icon("shrink" if expanded else "expand", TEAL))
+        self.right_panes.widget(0).setVisible(not expanded)
+        self.right_panes.widget(1).setVisible(not expanded and bool(self.selected))
+        if not expanded:
+            self.right_panes.setSizes(self._right_sizes)
+        self.editor.setFocus()
+
+    def escape(self):
+        if self.draw_mode:
+            self.end_draw()
+        elif self.expand.isChecked():
+            self.expand.click()
 
     def set_start(self):
         self.stack.setCurrentIndex(0)
@@ -362,6 +422,8 @@ class Window(QMainWindow):
 
     def install(self, image: Image.Image):
         self.cancel()
+        if self.expand.isChecked():
+            self.expand.click()
         self.release.emit()
         self.page = Page(image, exclude_all=self.exclude_at_start.isChecked())
         self.exclude_at_start.setChecked(False)
@@ -457,7 +519,10 @@ class Window(QMainWindow):
             self.models.setText(f"Модели  ·  {len(self.selected)}")
             if self.image is not None:
                 for row in self.rows:
+                    old = row.text
                     row.suggest(self.selected)
+                    if row.text != old:
+                        self.document.refresh(row)
                 if self.current and self.current.text != self.editor.toPlainText():
                     self.sync_editor()
                 self.run_missing()
@@ -467,12 +532,15 @@ class Window(QMainWindow):
         self.end_draw()
         self.index = min(max(0, index), len(self.rows) - 1)
         row = self.current
+        self.document.sync(self.rows, self.index)
+        self.document_title.setText(f"Текст документа  ·  {len(self.rows)}")
         self.show_detail()
         self.sync_editor()
         self.previous.setEnabled(self.index > 0)
         self.next.setEnabled(self.index + 1 < len(self.rows))
         self.adjust.setEnabled(bool(row))
         self.remove.setEnabled(bool(row))
+        self.expand.setEnabled(bool(row) or self.expand.isChecked())
         self.editor.setEnabled(bool(row))
         self.title.setText(
             f"Строка {self.index + 1} из {len(self.rows)}" if row else "Выделите строку"
@@ -489,18 +557,25 @@ class Window(QMainWindow):
         self.meter.setRange(0, max(len(self.rows), 1))
         self.meter.setValue(count)
         self.checked.setText(f"Проверено {count}/{len(self.rows)}")
-        self.accept.setEnabled(bool(self.current))
-        self.accept.setText(
-            "Проверено"
-            if self.current and self.current.checked
-            else "Подтвердить и далее"
-            if len(self.rows) - count > 1
-            else "Подтвердить строку"
+        remaining = len(self.rows) - count
+        self.accept.setEnabled(bool(self.current and remaining))
+        checked = bool(self.current and self.current.checked)
+        if checked:
+            action = "К следующей непроверенной" if remaining else "Все строки проверены"
+        else:
+            action = "Подтвердить и далее" if remaining > 1 else "Подтвердить строку"
+        self.accept.setText(action)
+        self.accept.setAccessibleName(action)
+        self.accept.setToolTip(
+            action
+            if not remaining or checked
+            else "Отметить строку проверенной. Все абзацы уже в списке документа."
         )
         self.update_choices()
 
     def update_choices(self):
         row = self.current
+        self.right_panes.widget(1).setVisible(bool(self.selected) and not self.expand.isChecked())
         for key, (card, label, use) in self.variants.items():
             card.setVisible(bool(row) and key in self.selected)
             answer = row.answers.get(key) if row else None
@@ -525,16 +600,12 @@ class Window(QMainWindow):
             if row and row.checked
             else "Ручная правка"
             if row and row.manual
+            else "Ручной режим"
+            if not self.selected
             else "Черновик"
         )
         differs = row and any(row.answers[k] != row.text for k in self.selected if k in row.answers)
-        self.diff.setText(
-            "Выделены отличия от итога"
-            if differs
-            else "Ручной режим"
-            if not self.selected
-            else "Сверьте с оригиналом"
-        )
+        self.diff.setText("Выделены отличия от итога" if differs else "Сверьте с оригиналом")
         self.save.setEnabled(self.job is None and any(r.text.strip() for r in self.rows))
 
     def sync_editor(self):
@@ -551,10 +622,15 @@ class Window(QMainWindow):
         if self.current:
             was_checked = self.current.checked
             self.current.edit(self.editor.toPlainText())
+            self.document.refresh(self.current)
             self.dirty = True
+            if not self.job:
+                self.status.setText("Изменения не сохранены")
             self.inspect()
             # Не прокручиваем увеличенный оригинал к рамке при каждом нажатии.
             if was_checked:
+                if not self.draw_mode:
+                    self.help.setText(f"Абзац {self.index + 1} изменён. Проверьте его ещё раз.")
                 self.update_review()
             else:
                 self.update_choices()
@@ -566,21 +642,27 @@ class Window(QMainWindow):
             self.editor.setFocus()
 
     def confirm(self):
-        if not self.current:
+        if not self.current or not self.accept.isEnabled():
             return
         if not self.current.text.strip():
             self.editor.setFocus()
             self.status.setText("Сначала введите текст или удалите пустую строку.")
             return
-        self.current.checked = True
-        self.dirty = True
+        number = self.index + 1
+        if not self.current.checked:
+            self.current.checked = True
+            self.document.refresh(self.current)
+            self.dirty = True
         for offset in range(1, len(self.rows) + 1):
             idx = (self.index + offset) % len(self.rows)
             if not self.rows[idx].checked:
                 self.select(idx)
+                self.help.setText(f"Абзац {number} проверен. Сейчас выбран абзац {idx + 1}.")
                 return
         self.update_review()
-        self.status.setText("Все строки проверены. Можно сохранить документ.")
+        self.help.setText("Все абзацы проверены. Для записи в файл нажмите «Сохранить DOCX».")
+        if not self.job:
+            self.status.setText("Все строки проверены. Можно сохранить документ.")
 
     def start_draw(self, mode):
         if self.draw_mode == mode:
@@ -591,9 +673,9 @@ class Window(QMainWindow):
         self.adjust.setChecked(mode == "move")
         self.canvas.draw_mode(True)
         self.help.setText(
-            "Обведите новую строку на фото. Esc — отмена."
+            "Обведите строку, чтобы добавить новый абзац. Esc — отмена."
             if mode == "add"
-            else "Обведите текущую строку заново. Esc — отмена."
+            else f"Обведите заново строку {self.index + 1}. Изменится рамка этого абзаца. Esc — отмена."
         )
 
     def end_draw(self):
@@ -601,16 +683,30 @@ class Window(QMainWindow):
         self.add.setChecked(False)
         self.adjust.setChecked(False)
         self.canvas.draw_mode(False)
-        self.help.setText(
-            "Нажмите на строку для сверки. Если строка пропущена, выберите «Добавить» и обведите её."
-        )
+        self.help.setText("Каждая рамка — один абзац. В DOCX войдут все строки, включая черновики.")
 
     def apply_box(self, box: Box):
         if self.page is None:
             return
-        row = self.page.set_box(box, self.current if self.draw_mode == "move" else None)
+        previous = self.index
+        moving = self.current if self.draw_mode == "move" else None
+        row = self.page.set_box(box, moving)
         self.dirty = True
         self.select(self.rows.index(row))
+        if moving:
+            self.document.refresh(row)
+        if not moving:
+            self.help.setText(
+                f"Добавлен абзац {self.index + 1} из {len(self.rows)}. Порядок задают рамки сверху вниз."
+            )
+        elif previous == self.index:
+            self.help.setText(
+                f"Рамка абзаца {self.index + 1} обновлена. Его место в документе сохранилось."
+            )
+        else:
+            self.help.setText(
+                f"Рамка обновлена. Абзац переместился с позиции {previous + 1} на {self.index + 1}."
+            )
         self.run_missing()
 
     def remove_row(self):
@@ -669,6 +765,8 @@ class Window(QMainWindow):
             return
         before = row.text
         row.receive(name, answer, self.selected)
+        if row.text != before:
+            self.document.refresh(row)
         if row is self.current:
             if row.text != before:
                 self.sync_editor()

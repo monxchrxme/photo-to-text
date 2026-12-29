@@ -7,7 +7,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 pytest.importorskip("PySide6")
 
 from docx import Document
-from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, QPointF, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
@@ -16,7 +16,7 @@ from photo_to_text.dialogs import ExportDialog
 from photo_to_text.gui import Window
 from photo_to_text.mark_dialog import MarksDialog
 from photo_to_text.marks import Mark
-from photo_to_text.review import NAMES
+from photo_to_text.review import NAMES, Row
 
 
 @pytest.fixture
@@ -74,7 +74,7 @@ def test_open_compare_edit_navigate_export(window, tmp_path, monkeypatch):
     expected = [row.text for row in w.rows]
 
     def preview(dlg):
-        assert dlg.lines == expected
+        assert dlg.lines == document_lines(w) == expected
         assert dlg.protect.isChecked()
         assert not dlg.submit.isEnabled()
         dlg.password.setText("test")
@@ -88,7 +88,11 @@ def test_open_compare_edit_navigate_export(window, tmp_path, monkeypatch):
     monkeypatch.setattr(ExportDialog, "exec", preview)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "out"), ""))
     w.save.click()
-    assert [p.text for p in Document(tmp_path / "out.docx").paragraphs] == expected
+    assert (
+        [p.text for p in Document(tmp_path / "out.docx").paragraphs]
+        == document_lines(w)
+        == expected
+    )
     assert not w.dirty
     w.clear()
     assert not w.rows and not w.editor.toPlainText() and w.image is None
@@ -334,3 +338,155 @@ def test_filter_before_first_job_and_reset_on_next_photo(window):
     assert not w.exclude_at_start.isChecked()
     w.example()
     assert w.job.image is w.image and not w.page.exclusions.selected
+
+
+def document_lines(w):
+    model = w.document.model()
+    return [model.index(i, 0).data() for i in range(model.rowCount())]
+
+
+def test_document_tracks_drafts_checks_and_navigation(window):
+    w = window
+    w.example()
+    wait_for_ocr(w)
+    assert document_lines(w) == [r.text for r in w.rows]
+    assert w.document.currentIndex().row() == 0
+    value = "1.  Два пробела  <b>& АA/0О\nПродолжение"
+    w.editor.setPlainText(value)
+    assert document_lines(w)[0] == value
+    w.accept.click()
+    assert w.document.currentIndex().row() == 1 and w.index == 1
+    assert "Абзац 1 проверен" in w.help.text()
+    first = w.document.model().index(0, 0)
+    assert first.data(Qt.ItemDataRole.UserRole)
+    QApplication.processEvents()
+    QTest.mouseClick(
+        w.document.viewport(), Qt.MouseButton.LeftButton, pos=w.document.visualRect(first).center()
+    )
+    assert w.index == 0 and w.editor.toPlainText() == value
+    QTest.mouseDClick(
+        w.document.viewport(), Qt.MouseButton.LeftButton, pos=w.document.visualRect(first).center()
+    )
+    assert w.editor.hasFocus()
+    assert w.accept.text() == "К следующей непроверенной"
+    w.accept.click()
+    assert w.index == 1 and len(document_lines(w)) == 6
+    for _ in range(5):
+        w.accept.click()
+    assert w.meter.value() == 6 and not w.accept.isEnabled()
+    w.editor.insertPlainText("Правка ")
+    assert not w.current.checked and w.accept.isEnabled()
+    assert "Все строки проверены" not in w.status.text()
+    assert not w.document.currentIndex().data(Qt.ItemDataRole.UserRole)
+    w.dirty = False
+    w.clear()
+    assert document_lines(w) == [] and not w.document.currentIndex().isValid()
+
+
+def test_add_reframe_remove_in_document_order(window, monkeypatch):
+    w = window
+    w.selected = []
+    w.install(Image.new("RGB", (800, 400), "white"))
+    assert not w.right_panes.widget(1).isVisible()
+    w.apply_box((5, 125, 680, 168))
+    assert document_lines(w) == [""] and "Добавлен абзац 1" in w.help.text()
+    w.editor.setPlainText("Первый")
+    w.confirm()
+    w.add.click()
+    w.apply_box((5, 20, 670, 60))
+    assert document_lines(w) == ["", "Первый"]
+    assert "Добавлен абзац 1 из 2" in w.help.text()
+    w.editor.setPlainText("Новый")
+    w.adjust.click()
+    w.apply_box((10, 250, 650, 300))
+    assert document_lines(w) == ["Первый", "Новый"]
+    assert w.document.currentIndex().row() == 1
+    assert "с позиции 1 на 2" in w.help.text()
+    w.adjust.click()
+    w.apply_box((10, 250, 660, 310))
+    assert "место" in w.help.text() and document_lines(w) == ["Первый", "Новый"]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    w.remove.click()
+    assert document_lines(w) == ["Первый"]
+    assert w.document.currentIndex().row() == 0
+
+
+def move_handle(panes, index, dx, dy):
+    handle = panes.handle(index)
+    center = handle.rect().center()
+    QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=center)
+    QTest.mouseMove(handle, center + QPoint(dx, dy))
+    QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=center)
+    QApplication.processEvents()
+
+
+def test_resizing_and_expanding_preserve_the_editor_and_previous_layout(window):
+    w = window
+    w.example()
+    wait_for_ocr(w)
+    QApplication.processEvents()
+    initial = w.right_panes.sizes()
+    left_width = w.canvas.width()
+    move_handle(w.columns, 1, -50, 0)
+    assert w.canvas.width() < left_width
+    detail = w.detail.height()
+    move_handle(w.right_panes, 1, 0, 20)
+    assert w.detail.height() > detail
+    height = w.editor.height()
+    move_handle(w.right_panes, 2, 0, -70)
+    assert w.editor.height() > height
+    previous = w.right_panes.sizes()
+    w.editor.setPlainText("Первая строка\nВторая строка")
+    w.editor.insertPlainText("!")
+    pos = w.editor.textCursor().position()
+    w.expand.click()
+    QApplication.processEvents()
+    assert not w.detail.isVisible() and w.editor.height() > sum(previous) * 0.8
+    assert w.editor.textCursor().position() == pos
+    QTest.keyClick(w.editor, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+    assert w.detail.isVisible() and w.right_panes.sizes() == previous
+    w.editor.undo()
+    assert w.current.text == "Первая строка\nВторая строка"
+    QTest.mouseDClick(w.right_panes.handle(2), Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+    assert w.right_panes.sizes() == initial
+    photo_height = w.canvas.height()
+    move_handle(w.left_panes, 1, 0, 35)
+    assert w.canvas.height() > photo_height
+    previous = w.left_panes.sizes()
+    w.toggle_document.click()
+    QApplication.processEvents()
+    assert not w.document.isVisible() and w.canvas.height() > photo_height + 35
+    w.step(1)
+    w.toggle_document.click()
+    QApplication.processEvents()
+    assert w.left_panes.sizes() == previous
+    assert w.document.isVisible() and w.document.currentIndex().row() == 1
+
+
+def test_document_keeps_current_paragraph_visible_without_stealing_manual_scroll(window):
+    w = window
+    w.selected = []
+    w.install(Image.new("RGB", (800, 1300), "white"))
+    w.rows.extend(Row((20, i * 40, 780, i * 40 + 35)) for i in range(30))
+    w.select(20)
+    doc = w.document
+
+    def in_view():
+        QTest.qWait(20)
+        return doc.visualRect(doc.currentIndex()).intersects(doc.viewport().rect())
+
+    assert in_view()
+    for row in w.rows:
+        row.edit("xyЖ_" * 42)
+        doc.refresh(row)
+    assert in_view()
+    w.resize(940, 650)
+    assert in_view()
+    assert doc.visualRect(doc.currentIndex()).height() > 30
+    doc.verticalScrollBar().setValue(0)
+    assert not in_view()
+    w.rows[0].edit("Новое значение")
+    doc.refresh(w.rows[0])
+    assert not in_view() and doc.verticalScrollBar().value() == 0
