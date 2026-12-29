@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .assets import PARTS, check
+from .layout import line_boxes
 
 
 @dataclass(frozen=True)
@@ -74,35 +75,6 @@ def degrade(image: Image.Image, rng: np.random.Generator) -> Image.Image:
     gray = np.clip(gray * shadow + rng.normal(0, 6, (h, w)), 0, 255).astype(np.uint8)
     _, jpg = cv2.imencode(".jpg", gray, [cv2.IMWRITE_JPEG_QUALITY, 55])
     return Image.fromarray(cv2.imdecode(jpg, cv2.IMREAD_GRAYSCALE))
-
-
-def line_boxes(page: Image.Image) -> list[tuple[int, int, int, int]]:
-    """Простая горизонтальная проекция. Число и координаты строк алгоритму не передаются."""
-    mask = cv2.adaptiveThreshold(
-        np.array(page), 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 25
-    )
-    return mask_boxes(mask)
-
-
-def mask_boxes(mask: np.ndarray) -> list[tuple[int, int, int, int]]:
-    height, width = mask.shape
-    ink = (np.count_nonzero(mask, axis=1) >= 5).astype(np.uint8)
-    bands = cv2.morphologyEx(ink[:, None], cv2.MORPH_CLOSE, np.ones((11, 1), np.uint8))
-    edges = np.flatnonzero(np.diff(np.r_[0, bands.ravel(), 0]))
-    rows = []
-    for top, bottom in edges.reshape(-1, 2):
-        if bottom - top < 8:
-            continue
-        x = np.where(mask[top:bottom])[1]
-        rows.append(
-            (
-                max(0, int(x.min()) - 8),
-                max(0, int(top) - 7),
-                min(width, int(x.max()) + 9),
-                min(height, int(bottom) + 7),
-            )
-        )
-    return rows
 
 
 def segment(page: Image.Image) -> tuple[Image.Image, ...]:

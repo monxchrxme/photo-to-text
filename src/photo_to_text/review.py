@@ -8,15 +8,12 @@ from dataclasses import dataclass, field
 from importlib.util import find_spec
 from pathlib import Path
 
-import cv2
-import numpy as np
 from PIL import Image, ImageOps
 from rapidfuzz.distance import Levenshtein
 
 from .assets import MODELS, ROOT
-from .data import mask_boxes
-
-Box = tuple[int, int, int, int]
+from .layout import Box
+from .layout import detect as detect
 
 NAMES = {
     "vl": "PaddleOCR-VL",
@@ -65,29 +62,6 @@ def open_photo(path: Path) -> Image.Image:
         return result
 
 
-def detect(page: Image.Image) -> list[Box]:
-    # Масштабируем только рабочую копию для поиска полос. OCR получает исходные пиксели.
-    gray = page.convert("L")
-    gray.thumbnail((1500, 3200))
-    sx, sy = page.width / gray.width, page.height / gray.height
-    mask = cv2.adaptiveThreshold(
-        np.asarray(gray), 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 22
-    )
-    # Длинные кромки листа и точечный шум не должны склеивать соседние строки.
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
-    keep = (
-        (stats[:, cv2.CC_STAT_AREA] >= 3)
-        & (stats[:, cv2.CC_STAT_WIDTH] < gray.width * 0.8)
-        & (stats[:, cv2.CC_STAT_HEIGHT] < max(120, gray.height * 0.25))
-    )
-    keep[0] = False
-    mask[~keep[labels]] = 0
-    return [
-        (round(left * sx), round(t * sy), round(r * sx), round(b * sy))
-        for left, t, r, b in mask_boxes(mask)
-    ]
-
-
 @dataclass(eq=False)
 class Row:
     box: Box
@@ -96,6 +70,7 @@ class Row:
     text: str = ""
     manual: bool = False
     checked: bool = False
+    fixed: bool = False
 
     def suggest(self, names) -> None:
         if not self.manual and not self.checked:
@@ -116,6 +91,11 @@ class Row:
 
     def move(self, box: Box) -> None:
         self.box = box
+        self.fixed = True
+        self.invalidate()
+
+    def invalidate(self) -> None:
+        """Изменились пиксели входа. Ручной и проверенный текст остаются у пользователя."""
         self.answers.clear()
         self.errors.clear()
         if not self.manual and not self.checked:

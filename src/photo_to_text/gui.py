@@ -7,6 +7,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFileDialog,
     QMainWindow,
     QMessageBox,
@@ -18,8 +19,12 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 
+from .annotations import annotate
 from .data import sheets
 from .dialogs import ExportDialog, ModelsDialog
+from .document import Page
+from .mark_dialog import AllMarks, MarksDialog
+from .marks import Exclusions
 from .models import disable_network_features
 from .review import (
     EXTENSIONS,
@@ -27,7 +32,6 @@ from .review import (
     Box,
     Row,
     character_hint,
-    detect,
     highlight,
     open_photo,
     unavailable,
@@ -39,6 +43,7 @@ from .worker import Job, ReaderWorker
 
 class Window(QMainWindow):
     request = Signal(object)
+    release = Signal()
 
     def __init__(self):
         super().__init__()
@@ -48,8 +53,7 @@ class Window(QMainWindow):
         self.setMinimumSize(940, 650)
         self.resize(1260, 820)
         self.setAcceptDrops(True)
-        self.image = None
-        self.rows: list[Row] = []
+        self.page: Page | None = None
         self.index = -1
         self.dirty = False
         self.job = None
@@ -58,8 +62,10 @@ class Window(QMainWindow):
         self.thread = QThread(self)
         self.worker = ReaderWorker()
         self.worker.moveToThread(self.thread)
+        self.thread.finished.connect(self.worker.release)
         self.thread.finished.connect(self.worker.deleteLater)
         self.request.connect(self.worker.run)
+        self.release.connect(self.worker.release)
         self.worker.progress.connect(self.progress)
         self.worker.answer.connect(self.receive)
         self.worker.finished.connect(self.done)
@@ -97,6 +103,14 @@ class Window(QMainWindow):
             QShortcut(QKeySequence(key), self, activated=fn)
 
     @property
+    def image(self) -> Image.Image | None:
+        return self.page.original if self.page else None
+
+    @property
+    def rows(self) -> list[Row]:
+        return self.page.rows if self.page else []
+
+    @property
     def current(self):
         return self.rows[self.index] if 0 <= self.index < len(self.rows) else None
 
@@ -129,6 +143,11 @@ class Window(QMainWindow):
         inside.addWidget(
             text("JPEG, HEIC, PNG, TIFF, WebP или BMP", "small"), 0, Qt.AlignmentFlag.AlignHCenter
         )
+        self.exclude_at_start = QCheckBox("Сразу исключить крупные пометки")
+        self.exclude_at_start.setToolTip(
+            "Применить фильтр к следующему листу до поиска строк. Выбор можно изменить над фото."
+        )
+        inside.addWidget(self.exclude_at_start, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
         lock = text()
         lock.setPixmap(icon("lock", TEAL, 16).pixmap(16, 16))
@@ -178,6 +197,17 @@ class Window(QMainWindow):
                 gap=4,
             )
         )
+        self.all_marks = AllMarks()
+        self.all_marks.clicked.connect(self.toggle_all)
+        self.choose_marks = button(
+            "Выбрать…",
+            slot=self.choose_exclusions,
+            style="link",
+            tip="Выбрать пометки или скрыть область вручную",
+        )
+        layout.addWidget(
+            bar(text("Пометки", "section"), None, self.all_marks, self.choose_marks, gap=4)
+        )
         layout.addWidget(self.canvas, 1)
         self.add = button(
             "Добавить", "plus", lambda: self.start_draw("add"), "tool", "Выделить ещё одну строку"
@@ -214,10 +244,15 @@ class Window(QMainWindow):
         layout.addWidget(self.meter)
         self.detail = Canvas(detail=True)
         self.detail.setFixedHeight(86)
+        self.detail_title = text("Фрагмент оригинала", "section")
+        self.show_input = QCheckBox("Вход OCR")
+        self.show_input.setToolTip("Сравнить оригинал с фрагментом после исключения пометок")
+        self.show_input.toggled.connect(lambda _: self.show_detail(keep_view=True))
         layout.addWidget(
             bar(
-                text("Фрагмент оригинала", "section"),
+                self.detail_title,
                 None,
+                self.show_input,
                 button(
                     pic="minus",
                     slot=lambda: self.detail.zoom(0.8),
@@ -323,12 +358,15 @@ class Window(QMainWindow):
 
     def example(self):
         if self.discard():
-            self.install(next(sheets(6, 42)).image.convert("RGB"))
+            self.install(annotate(next(sheets(6, 42)), 42))
 
     def install(self, image: Image.Image):
         self.cancel()
-        self.image = image
-        self.rows = [Row(b) for b in detect(image)]
+        self.release.emit()
+        self.page = Page(image, exclude_all=self.exclude_at_start.isChecked())
+        self.exclude_at_start.setChecked(False)
+        self.all_marks.sync(self.page.exclusions)
+        self.show_input.setChecked(False)
         self.index = -1
         self.dirty = False
         self.stack.setCurrentIndex(1)
@@ -363,17 +401,58 @@ class Window(QMainWindow):
         if not self.discard():
             return
         self.cancel()
-        self.image = None
-        self.rows = []
+        self.release.emit()
+        self.page = None
         self.index = -1
         self.dirty = False
         self.canvas.photo(None)
         self.select(-1)
         self.set_start()
 
+    def choose_exclusions(self):
+        if self.page is None:
+            return
+        dlg = MarksDialog(self, self.page.original, self.page.exclusions)
+        try:
+            if dlg.exec():
+                self.apply_exclusions(dlg.state)
+        finally:
+            dlg.deleteLater()
+
+    def toggle_all(self, on: bool):
+        if self.page:
+            self.apply_exclusions(self.page.exclusions.all(on))
+
+    def apply_exclusions(self, state: Exclusions):
+        if self.page is None or state == self.page.exclusions:
+            return
+        current = self.current
+        changed = state.selected != self.page.exclusions.selected
+        if changed:
+            self.cancel()
+        self.page.apply(state)
+        self.all_marks.sync(state)
+        if changed:
+            self.dirty = True
+            self.select(self.page.nearest(current))
+            self.run_missing()
+            if not self.rows:
+                self.start_draw("add")
+
+    def show_detail(self, *, keep_view=False):
+        row = self.current
+        active = bool(row and self.page and self.page.exclusions.selected)
+        self.show_input.setVisible(active)
+        filtered = active and self.show_input.isChecked()
+        self.detail_title.setText("Фрагмент для OCR" if filtered else "Фрагмент оригинала")
+        source = self.page.working if filtered else self.image
+        self.detail.photo(source.crop(row.box) if row else None, keep_view=keep_view)
+
     def configure(self):
         dlg = ModelsDialog(self, self.selected)
         if dlg.exec():
+            if set(self.selected) - set(dlg.selected()):
+                self.release.emit()
             self.selected = dlg.selected()
             self.models.setText(f"Модели  ·  {len(self.selected)}")
             if self.image is not None:
@@ -388,7 +467,7 @@ class Window(QMainWindow):
         self.end_draw()
         self.index = min(max(0, index), len(self.rows) - 1)
         row = self.current
-        self.detail.photo(self.image.crop(row.box) if row else None)
+        self.show_detail()
         self.sync_editor()
         self.previous.setEnabled(self.index > 0)
         self.next.setEnabled(self.index + 1 < len(self.rows))
@@ -470,10 +549,15 @@ class Window(QMainWindow):
 
     def edited(self):
         if self.current:
+            was_checked = self.current.checked
             self.current.edit(self.editor.toPlainText())
             self.dirty = True
             self.inspect()
-            self.update_review()
+            # Не прокручиваем увеличенный оригинал к рамке при каждом нажатии.
+            if was_checked:
+                self.update_review()
+            else:
+                self.update_choices()
 
     def take(self, name):
         if self.current and name in self.current.answers:
@@ -522,13 +606,9 @@ class Window(QMainWindow):
         )
 
     def apply_box(self, box: Box):
-        if self.draw_mode == "move" and self.current:
-            row = self.current
-            row.move(box)
-        else:
-            row = Row(box)
-            self.rows.append(row)
-        self.rows.sort(key=lambda r: (r.box[1] + r.box[3], r.box[0]))
+        if self.page is None:
+            return
+        row = self.page.set_box(box, self.current if self.draw_mode == "move" else None)
         self.dirty = True
         self.select(self.rows.index(row))
         self.run_missing()
@@ -545,16 +625,18 @@ class Window(QMainWindow):
             )
             == QMessageBox.StandardButton.Yes
         ):
-            self.rows.pop(self.index)
+            self.page.remove(self.current)
             self.dirty = True
             self.select(self.index)
             self.run_missing()
 
     def run_missing(self):
         self.cancel()
-        tasks = [(m, r, r.box) for m in self.selected for r in self.rows if m not in r.answers]
-        if tasks:
-            self.job = Job(self.image, tasks)
+        if not self.page:
+            return
+        job = Job.pending(self.page, self.selected)
+        if job.tasks:
+            self.job = job
             self.status.setText("Подготовка моделей…")
             self.retry.hide()
             self.stop_btn.show()

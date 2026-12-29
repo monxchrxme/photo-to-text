@@ -65,13 +65,27 @@ def test_duplicate_models():
         cli.benchmark(cli.parser().parse_args(["bench", "--models", "v5", "v5"]))
 
 
-def test_cli_report_does_not_store_strings(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("suite", ["synth", "marks"])
+def test_cli_report_does_not_store_strings(monkeypatch, tmp_path, capsys, suite):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "load_reader", lambda name: lambda im: "demo_output")
-    monkeypatch.setattr(sys, "argv", ["photo-text", "bench", "--size", "2", "--preprocess", "both"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["photo-text", "bench", "--suite", suite, "--size", "2", "--preprocess", "both"],
+    )
     cli.main()
     path = tmp_path / ".local/runs/latest.json"
-    assert set(json.loads(path.read_text())["results"]) == {"raw", "flat"}
+    report = json.loads(path.read_text())
+    assert set(report["results"]) == {"raw", "flat"}
+    if suite == "marks":
+        for groups in report["results"].values():
+            assert set(groups) == {
+                f"{mode}/{variant}/page"
+                for mode in ("clean", "photo")
+                for variant in ("base", "marked", "filtered")
+            }
+            assert all("count_matched" in info for info in groups.values())
     for text in [capsys.readouterr().out, path.read_text(), path.with_suffix(".md").read_text()]:
         assert "demo_output" not in text
         assert "mail.test" not in text
@@ -94,6 +108,9 @@ def test_git_excludes_local_data_and_unexpected_files(tmp_path):
         "random.py",
         ".venv/bin/python",
         "docs/unsafe.md",
+        "docs/marks-personal.png",
+        ".cache/audit/preview.png",
+        "private.docx",
         "result.json",
         "private/README.md",
     ]
@@ -106,6 +123,8 @@ def test_git_excludes_local_data_and_unexpected_files(tmp_path):
         "docs/benchmark.md",
         "docs/results.svg",
         "docs/synthetic.png",
+        "docs/marks.png",
+        "docs/review.png",
     ]
     result = subprocess.run(
         ["git", "check-ignore", "--stdin"],

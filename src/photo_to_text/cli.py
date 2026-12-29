@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from .annotations import marked_pages
 from .assets import MODELS, ROOT, prepare
 from .data import fonts, handwritten, preview, synthetic
 from .evaluation import recognize, summarize
@@ -42,7 +43,9 @@ def parser() -> argparse.ArgumentParser:
     bench = actions.add_parser("bench", help="Запустить измерение офлайн")
     bench.add_argument("--models", nargs="+", choices=[*MODELS, "apple"], default=DEFAULT)
     bench.add_argument(
-        "--suite", choices=["synth", "fields", "pages", "mixed", "notes", "chd"], default="synth"
+        "--suite",
+        choices=["synth", "fields", "pages", "mixed", "notes", "chd", "marks"],
+        default="synth",
     )
     bench.add_argument("--size", type=positive, default=24, help="Число записей или фрагментов CHD")
     bench.add_argument("--seed", type=int, default=42)
@@ -67,6 +70,8 @@ def benchmark(args) -> dict:
         raise ValueError("Apple Vision требует macOS")
     if args.suite == "chd":
         samples = list(handwritten(args.size, args.seed))
+    elif args.suite == "marks":
+        samples = list(marked_pages(args.size, args.seed))
     elif args.suite in {"mixed", "notes"}:
         notes = handwritten((args.size + 1) // 2, args.seed)
         samples = list(

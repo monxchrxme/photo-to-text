@@ -78,6 +78,11 @@ QCheckBox::indicator:unchecked {width:13px;height:13px;background:#fff;border:1p
 QCheckBox::indicator:unchecked:hover {border-color:#087568;}
 QCheckBox::indicator:unchecked:disabled {background:#e2e8ee;border-color:#e2e8ee;}
 QCheckBox:disabled {color:#738699;}
+QListWidget {background:white;border:0;outline:none;}
+QListWidget::item {border-radius:7px;padding:7px 4px;margin:2px 0;}
+QListWidget::item:hover {background:#f0f6f7;}
+QListWidget::item:selected {color:#0a6654;background:#e4f2ef;}
+QSpinBox {background:white; border:1px solid #bdcdd5; border-radius:6px; padding:4px;}
 QProgressBar {background:#e1e9ed;border:none;border-radius:3px;min-height:6px;max-height:6px;}
 QProgressBar::chunk {background:#179584;border-radius:3px;}
 QSplitter::handle {background:transparent;}
@@ -174,19 +179,21 @@ class Canvas(QGraphicsView):
         self.viewport().setAcceptDrops(False)
         self.setAcceptDrops(False)
 
-    def photo(self, image: Image.Image | None):
+    def photo(self, image: Image.Image | None, *, keep_view=False):
         self.scene().clear()
         self.start_pos = None
         self.rectangles = []
         self.overlays = []
-        self.fitted = True
+        if not keep_view:
+            self.fitted = True
         if image is None:
             self.setSceneRect(QRectF())
             return
         pix = QPixmap.fromImage(ImageQt(image))
         self.scene().addPixmap(pix)
         self.setSceneRect(QRectF(pix.rect()))
-        self.fit()
+        if self.fitted:
+            self.fit()
 
     def mark(self, rows: list[Row], index: int):
         for item in self.overlays:
@@ -246,6 +253,8 @@ class Canvas(QGraphicsView):
         )
         if on:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.viewport().unsetCursor()
         if self.start_pos is not None:
             self.scene().removeItem(self.rubber)
             self.start_pos = None
