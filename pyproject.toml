@@ -1,7 +1,7 @@
 [project]
 name = "photo-to-text"
 version = "0.1.0"
-description = "Локальный бенчмарк OCR для смешанных русско-английских списков"
+description = "Локальное распознавание русско-английских списков, сверка текста, экспорт в DOCX и сравнение OCR-моделей"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "numpy>=2.1,<3",

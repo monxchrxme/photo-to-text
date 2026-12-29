@@ -33,24 +33,71 @@ def slug(value: str) -> str:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(description="Сравнить локальные OCR-модели на тестовых данных")
+    root = argparse.ArgumentParser(
+        description="Локальное распознавание и сверка текста, экспорт в DOCX и сравнение OCR-моделей."
+    )
     actions = root.add_subparsers(dest="action", required=True)
-    actions.add_parser("gui", help="Открыть окно локальной сверки и экспорта DOCX")
+    actions.add_parser(
+        "gui",
+        help="Открыть окно локальной сверки и экспорта DOCX",
+        description="Откройте фото или пробный лист в окне приложения. "
+        "Для установки интерфейса добавьте --extra gui к команде uv sync.",
+    )
     fetch = actions.add_parser("fetch", help="Загрузить только перечисленные ресурсы")
-    fetch.add_argument("assets", choices=[*MODELS, "chd"], nargs="+")
-    demo = actions.add_parser("preview", help="Показать разметку синтетики в .local/preview.png")
-    demo.add_argument("--seed", type=int, default=42)
-    bench = actions.add_parser("bench", help="Запустить измерение офлайн")
-    bench.add_argument("--models", nargs="+", choices=[*MODELS, "apple"], default=DEFAULT)
+    fetch.add_argument(
+        "assets",
+        choices=[*MODELS, "chd"],
+        nargs="+",
+        help="Ключи моделей для .local/models/ или chd для тестовой выборки в .local/chd/",
+    )
+    demo = actions.add_parser(
+        "preview",
+        help="Сохранить синтетический пример в .local/preview.png",
+        description="Сохранить пример разметки и имитацию фото в .local/preview.png без запуска OCR.",
+    )
+    seed_help = "Неотрицательное целое для воспроизведения выборки, по умолчанию %(default)s"
+    demo.add_argument("--seed", type=int, default=42, help=seed_help)
+    bench = actions.add_parser(
+        "bench",
+        help="Сравнить модели офлайн на тестовых данных",
+        description="Сравнить локальные модели и сохранить метрики в .local/runs/ в JSON и Markdown.",
+    )
+    bench.add_argument(
+        "--models",
+        nargs="+",
+        choices=[*MODELS, "apple"],
+        default=DEFAULT,
+        help=f"Ключи без повторов, по умолчанию {' '.join(DEFAULT)}. "
+        "Если при голосовании нет большинства, используется ответ первой модели.",
+    )
     bench.add_argument(
         "--suite",
         choices=["synth", "fields", "pages", "mixed", "notes", "chd", "marks"],
         default="synth",
+        help="synth — поля и страницы, fields — только поля, pages — только страницы, "
+        "mixed — страницы и фрагменты рукописи, notes — только пометки, "
+        "chd — исходная рукопись, marks — проверка фильтра штрихов. По умолчанию %(default)s.",
     )
-    bench.add_argument("--size", type=positive, default=24, help="Число записей или фрагментов CHD")
-    bench.add_argument("--seed", type=int, default=42)
-    bench.add_argument("--preprocess", choices=["raw", "flat", "both"], default="raw")
-    bench.add_argument("--name", type=slug, default="latest", help="Имя отчёта в .local/runs")
+    bench.add_argument(
+        "--size",
+        type=positive,
+        default=24,
+        help="Число записей или фрагментов CHD, по умолчанию %(default)s",
+    )
+    bench.add_argument("--seed", type=int, default=42, help=seed_help)
+    bench.add_argument(
+        "--preprocess",
+        choices=["raw", "flat", "both"],
+        default="raw",
+        help="raw — исходный фрагмент, flat — выравнивание освещения, both — оба режима. "
+        "По умолчанию %(default)s.",
+    )
+    bench.add_argument(
+        "--name",
+        type=slug,
+        default="latest",
+        help="Имя отчёта без расширения, по умолчанию %(default)s. Одноимённые отчёты заменяются.",
+    )
     return root
 
 
